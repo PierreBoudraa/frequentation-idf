@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.venv/
+.vs/
+.idea/
+data/
+# Résultats intermédiaires régénérés par forecast.py (le dashboard n'utilise que web/data.js)
+output/
