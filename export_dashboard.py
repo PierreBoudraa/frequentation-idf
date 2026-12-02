@@ -18,15 +18,18 @@ from forecast import HORIZONS, OUT_DIR, day_type, wape
 ROOT = os.path.dirname(os.path.abspath(__file__))
 WEB_DATA = os.path.join(ROOT, "web", "data.js")
 RESEAU = "Réseau entier"
+TEST_FILE = "test_2026"
+MOIS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août",
+        "septembre", "octobre", "novembre", "décembre"]
 
-# Explications des plus grosses erreurs (journées identifiées a posteriori). Le modèle ne
-# connaît que le calendrier : grèves et événements ponctuels lui sont invisibles.
-EVENTS = {
-    "2025-06-21": "Fête de la musique",
-    "2025-09-10": "Mouvement « Bloquons tout »",
-    "2025-09-18": "Grève et manifestations interprofessionnelles",
-    "2025-10-02": "Grève et manifestations interprofessionnelles",
-}
+
+def period_label(start, end):
+    """« 1er semestre 2026 », « année 2025 » ou « de mars à août 2026 »."""
+    if start.year == end.year and start.month == 1 and end.month == 12:
+        return f"année {start.year}"
+    if start.year == end.year and start.month == 1 and end.month == 6:
+        return f"1er semestre {start.year}"
+    return f"de {MOIS[start.month - 1]} {start.year} à {MOIS[end.month - 1]} {end.year}"
 
 
 def _load(name, period):
@@ -70,12 +73,13 @@ def scope_series(p):
 
 
 def main():
-    test = pd.concat([_load("reseau", "test_2025"), _load("poles", "test_2025")], ignore_index=True)
+    test = pd.concat([_load("reseau", TEST_FILE), _load("poles", TEST_FILE)], ignore_index=True)
     scopes = [RESEAU] + sorted(test.loc[test.pole != RESEAU, "pole"].unique(),
                                key=lambda s: -test.loc[test.pole == s, "reel"].sum())
     dates, _ = scope_series(test[test.pole == RESEAU])
 
-    data = {"scopes": scopes, "dates": [d.strftime("%Y-%m-%d") for d in dates], "par_perimetre": {}}
+    data = {"scopes": scopes, "dates": [d.strftime("%Y-%m-%d") for d in dates], "par_perimetre": {},
+            "periode_test": period_label(dates.min(), dates.max())}
     for s in scopes:
         p = test[test.pole == s]
         _, series = scope_series(p)
@@ -108,9 +112,10 @@ def main():
     cal = build_calendar(worst.date.sort_values())
     data["plus_grosses_erreurs"] = [{
         "date": d.strftime("%Y-%m-%d"), "reel": int(round(re)), "prevision": int(round(pr)), "ecart": _r(e, 1),
-        # Un férié est connu du modèle : on l'indique comme tel, ce n'est pas une explication
-        "explication": EVENTS.get(d.strftime("%Y-%m-%d"))
-        or (f"Férié : {cal.loc[d, 'nom_ferie']}" if cal.loc[d, "nom_ferie"] else ""),
+        # Ce que le calendrier du modèle savait de ce jour (rien = journée imprévisible pour lui)
+        "calendrier": cal.loc[d, "evenement"]
+        or (f"Férié : {cal.loc[d, 'nom_ferie']}" if cal.loc[d, "nom_ferie"] else "")
+        or ("Pont" if cal.loc[d, "pont"] else ""),
     } for d, re, pr, e in zip(worst.date, worst.reel, worst.prevision, worst.ecart)]
 
     # Prévision réelle de la semaine qui suit les dernières données

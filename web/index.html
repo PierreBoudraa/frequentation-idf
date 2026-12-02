@@ -132,13 +132,13 @@
   <header>
     <h1>Prévoir la fréquentation du métro et du RER</h1>
     <p class="lede">Combien de validations demain, et les 6 jours suivants, sur le réseau ferré d'Île-de-France&nbsp;?
-      Un modèle de gradient boosting entraîné sur 11 ans de données ouvertes, testé sur toute l'année 2025
-      qu'il n'avait jamais vue, et comparé à la prévision naïve «&nbsp;même jour, semaine dernière&nbsp;».</p>
+      Un modèle de gradient boosting entraîné sur 11 ans de données ouvertes, testé sur une période
+      (<span class="periode"></span>) qu'il n'avait jamais vue, et comparé à la prévision naïve «&nbsp;même jour, semaine dernière&nbsp;».</p>
   </header>
 
-  <section class="hero" aria-label="Résultats sur 2025">
+  <section class="hero" aria-label="Résultats sur la période de test">
     <div class="card">
-      <div class="sub" style="margin:0">Erreur moyenne de prévision à 1-7 jours, réseau entier, 2025</div>
+      <div class="sub" style="margin:0">Erreur moyenne de prévision à 1-7 jours, réseau entier, <span class="periode"></span></div>
       <div class="hero-figure" id="hero-value">–</div>
       <p class="sub" style="margin:0" id="hero-sub"></p>
     </div>
@@ -152,7 +152,7 @@
   </section>
 
   <section>
-    <h2>Explorer les prévisions 2025</h2>
+    <h2>Explorer les prévisions de la période de test</h2>
     <p class="sub">Chaque prévision a été faite avec les seules données connues la veille de l'origine, par un modèle réentraîné chaque mois.</p>
     <div class="filters" role="group" aria-label="Filtres">
       <div><label for="scope">Périmètre</label><select id="scope"></select></div>
@@ -197,12 +197,12 @@
   <section class="grid-2">
     <div class="card">
       <h2>Les 10 grands pôles</h2>
-      <p class="sub">Erreur 2025, tous horizons confondus. Un seul modèle pour tous les pôles.</p>
+      <p class="sub">Erreur sur la période de test, tous horizons confondus. Un seul modèle pour tous les pôles.</p>
       <table id="poles-table"></table>
     </div>
     <div class="card">
       <h2>Les plus grosses erreurs</h2>
-      <p class="sub">Réseau entier, prévision de la veille. Le modèle ne connaît que le calendrier.</p>
+      <p class="sub">Réseau entier, prévision de la veille. Dernière colonne : ce que le calendrier du modèle savait de ce jour-là.</p>
       <table id="worst-table"></table>
     </div>
   </section>
@@ -210,15 +210,17 @@
   <section>
     <h2>Méthode</h2>
     <div class="method">
-      <div><h3>Données</h3><p>Validations quotidiennes par station publiées par Île-de-France Mobilités, 2015-2025.
-        Sept formats de fichiers différents à harmoniser, et des identifiants de stations changés en avril 2025 :
-        les pôles regroupent leurs zones d'arrêt par nom.</p></div>
+      <div><h3>Données</h3><p>Validations quotidiennes par station publiées par Île-de-France Mobilités, de 2015 à mi-2026.
+        Huit formats de fichiers différents à harmoniser, et des zones d'arrêt renumérotées ou redécoupées en 2025 et 2026 :
+        les pôles regroupent leurs zones par nom.</p></div>
       <div><h3>Modèle</h3><p>Gradient boosting (scikit-learn) qui prédit le rapport au niveau de la semaine écoulée,
         pour suivre la forte hausse de 2025. Variables : jours fériés et ponts calculés, vacances scolaires zone C,
+        événements connus à l'avance (Fête de la musique, JO 2024),
         jour de la semaine, historique récent. Covid (mars 2020 - juin 2021) exclu.</p></div>
-      <div><h3>Évaluation</h3><p>Réglages choisis sur 2024, test unique sur 2025. Erreur mesurée en WAPE
-        (somme des écarts / somme des validations). Fourchette 80 % recalibrée sur 2024 : elle contient la valeur réelle
-        dans <span id="cover-text">–</span> des jours de 2025.</p></div>
+      <div><h3>Évaluation</h3><p>Réglages choisis sur 2024, fourchette 80 % calibrée sur 2025, test final sur le
+        <span class="periode"></span>, jamais regardé pendant la mise au point. Erreur mesurée en WAPE
+        (somme des écarts / somme des validations). La fourchette contient la valeur réelle
+        dans <span id="cover-text">–</span> des jours testés.</p></div>
     </div>
   </section>
 
@@ -590,9 +592,10 @@
     fillTable(document.getElementById("poles-table"), ["Périmètre", "Modèle", "Naïf (J-7)", "Erreur en moins"], rows, [1, 2, 3]);
 
     // Plus grosses erreurs
-    fillTable(document.getElementById("worst-table"), ["Jour", "Réel", "Prévu", "Réel / prévu", "Explication"],
+    fillTable(document.getElementById("worst-table"), ["Jour", "Réel", "Prévu", "Réel / prévu", "Calendrier"],
       DATA.plus_grosses_erreurs.map((w) => [fmtShort(parseDate(w.date)), compact(w.reel), compact(w.prevision),
-        (w.ecart > 0 ? "+" : "") + nf0.format(Math.round(w.ecart)) + " %", w.explication || "–"]), [1, 2, 3]);
+        (w.ecart > 0 ? "+" : "") + nf0.format(Math.round(w.ecart)) + " %", w.calendrier || "–"]), [1, 2, 3]);
+    document.querySelectorAll(".periode").forEach((n) => { n.textContent = DATA.periode_test; });
 
     // Sélecteurs
     const sel = document.getElementById("scope");
@@ -622,7 +625,7 @@
     const H = DATA.historique;
     const d = H.dates.map(parseDate);
     const c = document.getElementById("chart-hist");
-    c.setAttribute("aria-label", "Validations par jour sur le réseau ferré de 2015 à 2025, moyenne sur 7 jours, avec la chute du Covid en 2020 et un record fin 2025.");
+    c.setAttribute("aria-label", `Validations par jour sur le réseau ferré de 2015 à ${H.dates[H.dates.length - 1].slice(0, 4)}, moyenne sur 7 jours, avec la chute du Covid en 2020 et des records fin 2025.`);
     lineChart(c, {
       dates: d, height: 240, yFormat: (v) => axisFmt(v * 1000),
       series: [{ name: "Validations", color: css("--reel"), values: H.valeurs }],
@@ -642,7 +645,7 @@
     const colors = { reel: css("--reel"), modele: css("--modele"), naif: css("--naif") };
 
     // Courbe réel / prévision
-    document.getElementById("line-title").textContent = `${state.scope} : réel et prévision à J+${state.h}, 2025`;
+    document.getElementById("line-title").textContent = `${state.scope} : réel et prévision à J+${state.h}, ${DATA.periode_test}`;
     document.getElementById("line-sub").textContent =
       `Validations par jour. Erreur (WAPE) à J+${state.h} : ${pct(M.par_horizon[state.h].modele)} pour le modèle, ${pct(M.par_horizon[state.h].naif)} pour la prévision naïve.`;
     legend(document.getElementById("line-legend"), [
@@ -651,7 +654,7 @@
       { label: "Fourchette 80 %", color: colors.modele, kind: "band" },
     ]);
     const lc = document.getElementById("chart-line");
-    lc.setAttribute("aria-label", `Courbe des validations réelles et prévues à J+${state.h} pour ${state.scope} en 2025. Les valeurs sont dans le tableau sous le graphique.`);
+    lc.setAttribute("aria-label", `Courbe des validations réelles et prévues à J+${state.h} pour ${state.scope}, ${DATA.periode_test}. Les valeurs sont dans le tableau sous le graphique.`);
     lineChart(lc, {
       dates, height: 320, endLabels: true, yFormat: axisFmt,
       series: [

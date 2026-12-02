@@ -101,7 +101,24 @@ def build_calendar(dates):
     cal["vacances"] = vac != ""
     cal["nom_vacances"] = vac
     cal["vacances_connues"] = dates >= SCHOOL_DATA_START
+
+    ev = pd.Series("", index=dates)
+    for name, start, end in special_events(dates.min().year, dates.max().year):
+        ev[(dates >= start) & (dates <= end)] = name
+    cal["evenement"] = ev
     return cal
+
+
+def special_events(first_year, last_year):
+    """Événements connus longtemps à l'avance et dont la date est certaine.
+    (Les grèves, annoncées quelques jours avant seulement, n'en font pas partie.)"""
+    events = [("Fête de la musique", pd.Timestamp(y, 6, 21), pd.Timestamp(y, 6, 21))
+              for y in range(first_year, last_year + 1)]
+    events += [
+        ("Jeux olympiques", pd.Timestamp("2024-07-26"), pd.Timestamp("2024-08-11")),
+        ("Jeux paralympiques", pd.Timestamp("2024-08-28"), pd.Timestamp("2024-09-08")),
+    ]
+    return events
 
 
 if __name__ == "__main__":

@@ -27,7 +27,7 @@ HORIZONS = range(1, 8)
 EXCLUDED = [(pd.Timestamp("2020-03-01"), pd.Timestamp("2021-06-30"))]
 MODEL_START = SCHOOL_DATA_START  # vacances scolaires connues à partir de septembre 2017
 
-CATEGORICAL = ["jour_semaine", "type_vacances", "nom_ferie"]
+CATEGORICAL = ["jour_semaine", "type_vacances", "nom_ferie", "evenement"]
 FEATURES = [
     "h", "jour_semaine", "mois", "jour_annee", "ferie", "pont", "vacances", "type_vacances", "nom_ferie",
     "veille_ferie", "lendemain_ferie",
@@ -35,6 +35,8 @@ FEATURES = [
     "tendance_7j", "vacances_7j", "feries_7j", "post_covid",
 ]
 COVID_END = EXCLUDED[0][1]
+# Variante : + événements connus à l'avance (Fête de la musique, JO 2024), voir calendrier.py
+EVENT_FEATURES = FEATURES + ["evenement", "evenement_j7"]
 
 
 def load_series(path="data/processed/validations_reseau.csv"):
@@ -87,6 +89,9 @@ def make_samples(y, origins=None, horizons=HORIZONS):
             "ratio_j14": (log_y.reindex(D - pd.Timedelta(days=14)).to_numpy() - np.log(lvl)),
             "ratio_j7_ferie": cal["ferie"].reindex(D - pd.Timedelta(days=7)).to_numpy().astype(int),
             "ratio_j7_vacances": cal["vacances"].reindex(D - pd.Timedelta(days=7)).to_numpy().astype(int),
+            "evenement": cal["evenement"].reindex(D).replace("", "Aucun").to_numpy(),
+            # Le même jour la semaine d'avant était-il un événement ? (ratio_j7 serait faussé)
+            "evenement_j7": (cal["evenement"].reindex(D - pd.Timedelta(days=7)) != "").to_numpy().astype(int),
             "tendance_7j": np.log(lvl) - np.log(level.reindex(T - pd.Timedelta(days=7)).to_numpy()),
             "vacances_7j": vac_7.reindex(T).to_numpy(),
             "feries_7j": fer_7.reindex(T).to_numpy(),
@@ -224,7 +229,7 @@ def report(pred, title):
 # ---------------------------------------------------------------------------
 # Pôles : un seul modèle pour tous, le pôle étant une variable catégorielle
 # ---------------------------------------------------------------------------
-POLE_FEATURES = FEATURES + ["pole"]
+POLE_FEATURES = EVENT_FEATURES + ["pole"]
 
 
 def make_pole_samples(path="data/processed/validations_poles.csv"):
@@ -244,7 +249,7 @@ EXPORT_COLUMNS = ["origine", "date", "h", "reel", "prevision", "bas", "haut", "q
 
 def forecast_next(samples, features, k):
     """Prévision réelle des 7 jours qui suivent la dernière date connue : modèles entraînés
-    sur toutes les données disponibles, fourchette élargie du facteur k calibré sur 2024."""
+    sur toutes les données disponibles, fourchette élargie du facteur k."""
     last = samples.loc[samples["reel"].notna(), "date"].max()
     future = samples[samples["origine"] == last].copy()
     train = samples[samples["cible"].notna()].copy()
@@ -256,34 +261,44 @@ def forecast_next(samples, features, k):
     return apply_interval(future, k)
 
 
+# Découpage dans le temps :
+#   2024        réglages (perte, variables, hyperparamètres) ;
+#   2025        calibrage de la fourchette (et ancien test, avant l'ajout des événements) ;
+#   2026 (S1)   test final, jamais regardé pendant la mise au point.
+CALIBRATION = ("2025-01-01", "2025-12-01", "calibrage_2025")
+TEST = ("2026-01-01", "2026-06-01", "test_2026")
+
+
 def evaluate(samples, name, features, export=False):
-    val = walk_forward(samples, "2024-01-01", "2024-12-01", features=features)
+    a, b, cal_label = CALIBRATION
+    val = walk_forward(samples, a, b, features=features)
     k = calibrate_interval(val)
     val = apply_interval(val, k)
-    report(val, f"{name} : VALIDATION 2024 (facteur d'élargissement k = {k:.2f})")
+    report(val, f"{name} : CALIBRAGE 2025 (facteur d'élargissement k = {k:.2f})")
     if "--test" not in sys.argv:
         return
-    test = apply_interval(walk_forward(samples, "2025-01-01", "2025-12-01", features=features), k)
-    report(test, f"{name} : TEST 2025")
+    a, b, test_label = TEST
+    test = apply_interval(walk_forward(samples, a, b, features=features), k)
+    report(test, f"{name} : TEST 1er SEMESTRE 2026")
     if export:
         os.makedirs(OUT_DIR, exist_ok=True)
         extra = ["pole"] if "pole" in test else []
         slug = name.lower().replace(" ", "_")
-        val[EXPORT_COLUMNS + extra].to_csv(os.path.join(OUT_DIR, f"previsions_{slug}_validation_2024.csv"), index=False)
-        test[EXPORT_COLUMNS + extra].to_csv(os.path.join(OUT_DIR, f"previsions_{slug}_test_2025.csv"), index=False)
+        val[EXPORT_COLUMNS + extra].to_csv(os.path.join(OUT_DIR, f"previsions_{slug}_{cal_label}.csv"), index=False)
+        test[EXPORT_COLUMNS + extra].to_csv(os.path.join(OUT_DIR, f"previsions_{slug}_{test_label}.csv"), index=False)
         nxt = forecast_next(samples, features, k)
         nxt[["origine", "date", "h", "prevision", "bas", "haut"] + extra].to_csv(
             os.path.join(OUT_DIR, f"prevision_semaine_{slug}.csv"), index=False)
         with open(os.path.join(OUT_DIR, f"calibration_{slug}.json"), "w", encoding="utf-8") as f:
-            json.dump({"k": k, "couverture_validation_2024": coverage(val), "couverture_test_2025": coverage(test)}, f)
+            json.dump({"k": k, "couverture_calibrage": coverage(val), "couverture_test": coverage(test)}, f)
     return k
 
 
 if __name__ == "__main__":
     # python forecast.py [--test] [--poles]
-    #   sans option : validation 2024 du modèle réseau ; --test : test 2025 et export ;
-    #   --poles : la même chose pour les 10 grands pôles
+    #   sans option : calibrage 2025 du modèle réseau ; --test : + test 1er semestre 2026,
+    #   prévision de la semaine suivante et exports ; --poles : la même chose pour les 10 pôles
     if "--poles" in sys.argv:
         evaluate(make_pole_samples(), "poles", POLE_FEATURES, export=True)
     else:
-        evaluate(make_samples(load_series()), "reseau", FEATURES, export=True)
+        evaluate(make_samples(load_series()), "reseau", EVENT_FEATURES, export=True)

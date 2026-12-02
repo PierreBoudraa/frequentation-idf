@@ -57,17 +57,37 @@ def list_yearly_files():
     return dict(sorted(files.items()))
 
 
+def _download(url, path, label):
+    if not os.path.exists(path):
+        print(f"téléchargement {label}...")
+        with fetch(url) as r, open(path + ".part", "wb") as f:
+            shutil.copyfileobj(r, f)
+        os.replace(path + ".part", path)
+    return path
+
+
 def download_raw():
     os.makedirs(RAW_DIR, exist_ok=True)
-    paths = {}
-    for year, url in list_yearly_files().items():
-        path = os.path.join(RAW_DIR, f"data-rf-{year}.zip")
-        if not os.path.exists(path):
-            print(f"téléchargement {year}...")
-            with fetch(url) as r, open(path + ".part", "wb") as f:
-                shutil.copyfileobj(r, f)
-            os.replace(path + ".part", path)
-        paths[year] = path
+    return {year: _download(url, os.path.join(RAW_DIR, f"data-rf-{year}.zip"), str(year))
+            for year, url in list_yearly_files().items()}
+
+
+# L'année en cours n'est pas dans l'historique : IDFM la publie trimestre par trimestre, dans
+# quatre jeux de données « 1er trimestre » ... « 4e trimestre » qui contiennent toujours le
+# trimestre le plus récent (donc parfois celui de l'année précédente, déjà dans l'historique).
+QUARTER_IDS = [f"validations-reseau-ferre-nombre-validations-par-jour-{q}-trimestre"
+               for q in ("1er", "2eme", "3eme", "4eme")]
+
+
+def download_quarters():
+    base = API.split("/histo-validations")[0]
+    paths = []
+    for ds in QUARTER_IDS:
+        with fetch(f"{base}/{ds}", timeout=60) as r:
+            version = json.load(r)["metas"]["default"]["data_processed"][:10]
+        # La date de mise à jour dans le nom : une nouvelle publication est retéléchargée
+        path = os.path.join(RAW_DIR, f"{ds}_{version}.csv")
+        paths.append(_download(f"{base}/{ds}/exports/csv?delimiter=%3B", path, ds))
     return paths
 
 
@@ -78,7 +98,8 @@ def download_raw():
 #   séparateur ";" ou tabulation ; encodage UTF-8, UTF-8 avec BOM ou UTF-16 ;
 #   identifiant d'arrêt ID_REFA_LDA, lda ou ID_ZDC ; dates 01/07/2019, 01/07/24 ou 2024-10-01 ;
 #   fichiers .csv, .txt ou .xlsx (2025).
-COLUMN_ALIASES = {"ID_REFA_LDA": "ID_ZDC", "LDA": "ID_ZDC", "DATE": "JOUR"}
+# "IDA" (1er trimestre 2026) : mêmes identifiants que ID_ZDC (vérifié : 724 zones communes avec le 2e trimestre)
+COLUMN_ALIASES = {"ID_REFA_LDA": "ID_ZDC", "LDA": "ID_ZDC", "IDA": "ID_ZDC", "DATE": "JOUR"}
 DATE_FORMATS = ("%d/%m/%Y", "%d/%m/%y", "%Y-%m-%d", "%Y-%m-%d %H:%M:%S")
 
 
@@ -147,37 +168,42 @@ def read_nb_file(raw_bytes, name):
     return out, diag
 
 
-def read_all(paths):
+def read_all(paths, quarter_paths=()):
     """Lit chaque fichier et l'agrège tout de suite par (jour, zone d'arrêt, libellé) :
-    garder les ~20 millions de lignes brutes en mémoire demanderait plusieurs Go."""
-    frames, diags, seen_dates = [], [], set()
+    garder les ~20 millions de lignes brutes en mémoire demanderait plusieurs Go.
+    Historique annuel d'abord, puis les trimestres récents."""
+    sources = []
     for year, path in paths.items():
         with zipfile.ZipFile(path) as z:
             # Le zip 2020 contient aussi les zips 2015-2019 : on ne lit que les fichiers NB_FER
             # posés directement dedans. Attention aux noms du type "2023_S1_NB_FER .txt".
             names = sorted(n for n in z.namelist() if re.search(r"NB_FER\s*\.(txt|csv|xlsx)$", n, re.I))
-            for name in names:
-                agg, diag = _read_aggregated(z, name)
-                # Si deux fichiers couvrent le même jour, on garde le premier lu
-                dates = set(agg["date"].unique())
-                overlap = dates & seen_dates
-                diag["jours_deja_vus"] = len(overlap)
-                if overlap:
-                    agg = agg[~agg["date"].isin(overlap)]
-                seen_dates |= dates
-                frames.append(agg)
-                diags.append(diag)
+            sources += [(os.path.basename(n), (lambda p=path, n=n: zipfile.ZipFile(p).read(n))) for n in names]
+    for path in quarter_paths:
+        sources.append((os.path.basename(path), (lambda p=path: open(p, "rb").read())))
+
+    frames, diags, seen_dates = [], [], set()
+    for name, read_bytes in sources:
+        agg, diag = _read_aggregated(name, read_bytes)
+        # Si deux fichiers couvrent le même jour, on garde le premier lu
+        dates = set(agg["date"].unique())
+        overlap = dates & seen_dates
+        diag["jours_deja_vus"] = len(overlap)
+        if overlap:
+            agg = agg[~agg["date"].isin(overlap)]
+        seen_dates |= dates
+        frames.append(agg)
+        diags.append(diag)
     return pd.concat(frames, ignore_index=True), pd.DataFrame(diags)
 
 
-def _read_aggregated(z, name):
+def _read_aggregated(name, read_bytes):
     """Lecture + agrégation d'un fichier, mise en cache dans data/interim/ (les .xlsx de
     2025 prennent plusieurs minutes à lire). Supprimer data/interim/ pour tout relire."""
-    base = os.path.basename(name)
-    cache = os.path.join(INTERIM_DIR, re.sub(r"\W+", "_", base) + f"_v{SMALL_COUNT_VALUE}.pkl")
+    cache = os.path.join(INTERIM_DIR, re.sub(r"\W+", "_", name) + f"_v{SMALL_COUNT_VALUE}.pkl")
     if os.path.exists(cache):
         return pd.read_pickle(cache)
-    df, diag = read_nb_file(z.read(name), base)
+    df, diag = read_nb_file(read_bytes(), name)
     df = df.dropna(subset=["date", "validations"])
     df["id_zdc"] = df["id_zdc"].fillna(-1).astype(np.int64)  # -1 : zone inconnue
     agg = df.groupby(["date", "id_zdc", "nom"], as_index=False)["validations"].sum()
@@ -208,7 +234,7 @@ def build(agg):
 
 def main():
     paths = download_raw()
-    agg, diags = read_all(paths)
+    agg, diags = read_all(paths, download_quarters())
     with pd.option_context("display.width", 250, "display.max_columns", 20):
         print(diags.to_string(index=False))
     reseau, stations, noms = build(agg)
